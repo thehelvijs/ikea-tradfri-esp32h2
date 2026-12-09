@@ -356,34 +356,56 @@ def add_lights_to_group(h2, target, gid_str, expected_shorts=None, timeout=10.0)
     return bool(grouped) or not want
 
 
-def bind_remote_to_group(h2, remote_id, lights, gid):
-    """Run bind-group and verify both light group-add responses and remote bind responses."""
-    print(f"  Target group: g:{gid} (0x{gid:04x}) | Remote: id={remote_id} | Lights: {[d['id'] for d in lights]}")
+def list_light_groups(devs):
+    """Return ordered dict {group_hex: [light_dicts]} for all non-zero groups on paired lights."""
+    groups = {}
+    for d in devs:
+        grp = (d.get("group") or "").lower()
+        if d.get("role") == "light" and grp and grp != "0x0000":
+            groups.setdefault(grp, []).append(d)
+    return groups
+
+
+def next_unused_group_id(devs, start=1):
+    """Return the lowest integer group id >= start not currently used by any paired light."""
+    used = set()
+    for grp in list_light_groups(devs):
+        try:
+            used.add(int(grp, 16))
+        except ValueError:
+            pass
+    gid = start
+    while gid in used:
+        gid += 1
+    return gid
+
+
+def bind_remote_to_subset(h2, remote_id, lights, gid):
+    """Add selected lights to gid, then bind remote_id to g:gid without touching other lights."""
+    gid_hex = f"0x{gid:04x}"
+    print(f"  Target group: g:{gid} ({gid_hex}) | Remote: id={remote_id} | Lights: {[d['id'] for d in lights]}")
+
+    # Step A: Add each selected light (and coordinator) to gid
+    all_grouped = True
+    for light in lights:
+        if not add_lights_to_group(h2, light["id"], gid_hex, expected_shorts=[light["short"]]):
+            all_grouped = False
+
+    # Step B: Bind remote to g:gid
     print(c_yellow("  IMPORTANT: Tap ANY button on the remote right before hitting Enter,"))
     print(c_yellow("             and tap every ~2 s until binding reports PASS."))
     ask("  Press Enter right after tapping the remote")
 
-    ok, reply, _, evts = h2.cmd(f"bind-group {remote_id} {gid}")
+    ok, reply, _, evts = h2.cmd(f"bind {remote_id} g:{gid}")
     if not ok:
-        print(f"  {c_red('[FAIL]')} bind-group failed: {reply}")
+        print(f"  {c_red('[FAIL]')} bind {remote_id} g:{gid} failed: {reply}")
         return False
 
-    expected_lights = {d["short"] for d in lights}
-    grouped_lights = set()
     needed_clusters = {"0x0006", "0x0008"}
     bound_clusters = set()
 
-    def handle(line):
-        if line.startswith("EVT group op=add "):
-            kv = parse_kv(line)
-            st = kv.get("status")
-            sh = kv.get("short")
-            if st in ("0x00", "0x8a"):
-                grouped_lights.add(sh)
-                print(f"  {c_green('[PASS]')} Light id={kv.get('id')} ({sh}) added to group {kv.get('gid')} (status={st})")
-            else:
-                print(f"  {c_red('[FAIL]')} Light id={kv.get('id')} ({sh}) group add failed: status={st}")
-        elif line.startswith("EVT bind "):
+    def handle_line(line):
+        if line.startswith("EVT bind "):
             kv = parse_kv(line)
             cl = kv.get("cluster")
             st = kv.get("status")
@@ -397,21 +419,22 @@ def bind_remote_to_group(h2, remote_id, lights, gid):
                 print(f"  {c_red('[FAIL]')} Remote bind cluster {cl} failed: status={st}")
 
     for line in evts:
-        handle(line)
+        handle_line(line)
 
     deadline = time.monotonic() + 22.0
-    while time.monotonic() < deadline:
-        if expected_lights.issubset(grouped_lights) and needed_clusters.issubset(bound_clusters):
-            return True
+    while not needed_clusters.issubset(bound_clusters) and time.monotonic() < deadline:
         line = h2.read_line(min(0.5, max(0.05, deadline - time.monotonic())))
         if line:
-            handle(line)
+            handle_line(line)
 
-    missing_lights = expected_lights - grouped_lights
     missing_clusters = needed_clusters - bound_clusters
-    if missing_lights:
-        print(f"  {c_red('[FAIL]')} Light(s) did not confirm group add: {sorted(missing_lights)}")
     if missing_clusters:
         print(f"  {c_red('[FAIL]')} Remote did not confirm bind for clusters: {sorted(missing_clusters)}")
         print("         Tap a button on the remote to keep it awake during binding.")
-    return False
+        return False
+    return all_grouped
+
+
+def bind_remote_to_group(h2, remote_id, lights, gid):
+    """Backward-compatible wrapper around bind_remote_to_subset."""
+    return bind_remote_to_subset(h2, remote_id, lights, gid)

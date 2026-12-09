@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Interactive pairing & verification wizard for IKEA TRÅDFRI lights and drivers.
 
-Pairs bulbs or TRÅDFRI 10 W / 30 W LED drivers without touching already-paired remotes.
-If existing lights already belong to a Zigbee group (or --group is provided), offers to
-add newly paired lights to that same group so existing remotes control them immediately.
+Supports pairing one or multiple lights/drivers (up to 16 total Zigbee devices on the
+ESP32-H2 coordinator) without touching already-paired lights or remotes. When Zigbee
+groups already exist (or --group is provided), lets you assign each new light to an
+existing group, a new group ID, or none.
 
 Usage:
   python3 host/pair_light.py [--port /dev/ttyACM0] [--group 0xd952] [--factory-reset] [--verbose]
@@ -16,12 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pair_common import (  # noqa: E402
     H2Session,
     add_lights_to_group,
+    ask,
     ask_yn,
     banner,
     c_cyan,
     c_green,
     c_red,
     c_yellow,
+    list_light_groups,
     probe_light,
     test_light_toggle,
     wait_for_join,
@@ -29,13 +32,29 @@ from pair_common import (  # noqa: E402
 )
 
 
-def detect_existing_group(devs):
-    """Return a non-zero hex group string already used by paired lights, if any."""
-    for d in devs:
-        grp = (d.get("group") or "").lower()
-        if d.get("role") == "light" and grp and grp != "0x0000":
-            return grp
-    return None
+def choose_group_for_light(dev, existing_groups, explicit_group=None):
+    """Prompt user for which Zigbee group (if any) to assign a newly paired light."""
+    if explicit_group:
+        return explicit_group
+    if not existing_groups:
+        return None
+    group_keys = list(existing_groups.keys())
+    if len(group_keys) == 1:
+        gid = group_keys[0]
+        if ask_yn(f"  Add light id={dev['id']} to existing Zigbee group {gid}?", default=True):
+            return gid
+        return None
+
+    print("  Existing Zigbee groups on this coordinator:")
+    for i, gid in enumerate(group_keys, 1):
+        members = ", ".join(f"id={d['id']} ({d['model'] or d['short']})" for d in existing_groups[gid])
+        print(f"    {i}) {gid}  [{members}]")
+    ans = ask(f"  Group for light id={dev['id']} (1-{len(group_keys)}, hex/dec gid, or 'none')", default="none")
+    if ans.lower() == "none":
+        return None
+    if ans.isdigit() and 1 <= int(ans) <= len(group_keys):
+        return group_keys[int(ans) - 1]
+    return ans
 
 
 def main():
@@ -57,7 +76,7 @@ def main():
         if not st or st.get("formed") != "1":
             print(f"  {c_red('[FAIL]')} Coordinator not ready: {reply}")
             return 1
-        print(f"  {c_green('[PASS]')} Port={h2.port} pan={st.get('pan')} ch={st.get('ch')} devices={st.get('devices')}")
+        print(f"  {c_green('[PASS]')} Port={h2.port} pan={st.get('pan')} ch={st.get('ch')} devices={st.get('devices')}/16")
 
         if args.factory_reset:
             if ask_yn("  Factory-reset coordinator now (erases all paired lights and remotes)?", default=False):
@@ -69,7 +88,7 @@ def main():
 
         devs, _ = h2.get_devices()
         existing_lights = [d for d in devs if d.get("role") == "light"]
-        existing_group = args.group or detect_existing_group(devs)
+        existing_groups = list_light_groups(devs)
         if existing_lights:
             print(f"  Found {len(existing_lights)} paired light(s):")
             for d in existing_lights:
@@ -82,9 +101,14 @@ def main():
         h2.cmd("debug on")
 
         # Step 2: Pair one or more lights
-        banner(2, "Pair New Light / Driver")
+        banner(2, "Pair New Light(s) / Driver(s)")
         newly_paired = []
         while True:
+            devs, _ = h2.get_devices()
+            if len(devs) >= 16:
+                print(f"  {c_yellow('[WARN]')} Coordinator device table is full (16/16). Forget an unused device first.")
+                break
+
             print("  Put your IKEA light/driver into pairing mode now:")
             print("   - TRADFRI Driver 10W/30W: press and hold the tiny recessed pinhole next to the")
             print("     24 V LED sockets for ~5-10 s with a paperclip until the lights pulse, then release.")
@@ -111,12 +135,13 @@ def main():
             if not ask_yn("  Pair another light or driver?", default=False):
                 break
 
-        # Step 3: Optional group membership (for coexistence with already-paired remotes)
-        if newly_paired and existing_group:
-            banner(3, f"Add New Light(s) to Existing Group {existing_group}")
-            if ask_yn(f"  Add new light(s) to Zigbee group {existing_group}?", default=True):
-                for dev in newly_paired:
-                    add_lights_to_group(h2, dev["id"], existing_group, expected_shorts=[dev["short"]])
+        # Step 3: Optional group membership for each newly paired light
+        if newly_paired and (args.group or existing_groups):
+            banner(3, "Assign Zigbee Group(s)")
+            for dev in newly_paired:
+                gid = choose_group_for_light(dev, existing_groups, explicit_group=args.group)
+                if gid:
+                    add_lights_to_group(h2, dev["id"], gid, expected_shorts=[dev["short"]])
 
         # Step 4: Summary
         banner(4, "Summary")
@@ -126,7 +151,7 @@ def main():
         lights = [d for d in devs if d.get("role") == "light"]
         for d in lights:
             print(f"  id={d['id']} short={d['short']} group={d['group']} caps={d['caps']} model='{d['model']}'")
-        print(f"\n  {c_green('[DONE]')} Paired {len(newly_paired)} light(s). To pair or bind a remote, run:")
+        print(f"\n  {c_green('[DONE]')} Paired {len(newly_paired)} new light(s) ({len(lights)} total). To pair or bind a remote:")
         print("         python3 host/pair_remote.py")
         return 0
     except KeyboardInterrupt:

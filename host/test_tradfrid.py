@@ -72,6 +72,30 @@ class DecoderTests(unittest.TestCase):
         kv_unk = tradfrid.parse_kv("EVT remote id=1 short=0x3f6f ep=1 cluster=0x0300 cmd=0x0a payload=abcd")
         self.assertEqual(dec.decode(kv_unk, now=15.0)["button"], "raw:0x0300:0x0a:abcd")
 
+    def test_multi_remote_isolation(self):
+        dec = tradfrid.ButtonDecoder(debounce_ms=350)
+        r1_right = tradfrid.parse_kv(
+            "EVT remote id=1 short=0x3f6f ep=1 cluster=0x0005 cmd=0x07 manuf=1 group=0xd952 payload=00010d00"
+        )
+        r2_right = tradfrid.parse_kv(
+            "EVT remote id=3 short=0x7a12 ep=1 cluster=0x0005 cmd=0x07 manuf=1 group=0x0002 payload=00010d00"
+        )
+        # Simultaneous presses on two remotes must NOT debounce each other
+        e1 = dec.decode(r1_right, now=20.00)
+        e2 = dec.decode(r2_right, now=20.05)
+        self.assertEqual((e1["remote_id"], e1["button"]), ("1", "right"))
+        self.assertEqual((e2["remote_id"], e2["button"]), ("3", "right"))
+        # Rebroadcast of remote 1 is suppressed while remote 2's hold/release tracks independently
+        self.assertIsNone(dec.decode(r1_right, now=20.10))
+        r1_lhold = tradfrid.parse_kv("EVT remote id=1 short=0x3f6f ep=1 cluster=0x0005 cmd=0x08 manuf=1 payload=010d00")
+        r2_rhold = tradfrid.parse_kv("EVT remote id=3 short=0x7a12 ep=1 cluster=0x0005 cmd=0x08 manuf=1 payload=000d00")
+        self.assertEqual(dec.decode(r1_lhold, now=21.0)["button"], "left_hold")
+        self.assertEqual(dec.decode(r2_rhold, now=21.1)["button"], "right_hold")
+        r1_rel = tradfrid.parse_kv("EVT remote id=1 short=0x3f6f ep=1 cluster=0x0005 cmd=0x09 manuf=1 payload=f401")
+        r2_rel = tradfrid.parse_kv("EVT remote id=3 short=0x7a12 ep=1 cluster=0x0005 cmd=0x09 manuf=1 payload=e803")
+        self.assertEqual(dec.decode(r1_rel, now=21.5)["button"], "left_release")
+        self.assertEqual(dec.decode(r2_rel, now=22.1)["button"], "right_release")
+
 
 class DaemonIntegrationTests(unittest.TestCase):
     def setUp(self):

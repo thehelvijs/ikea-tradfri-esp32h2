@@ -72,6 +72,15 @@ python3 host/pair_remote.py
   - **E1810 `fw 2.3.075–2.3.080`:** direct unicast bind to the light (`bind <remote> <light>`).
   - **Fallback:** coordinator bind + software relay (`bind-self` + `relay on all`).
 
+### Multiple Lights & Remotes
+
+The ESP32-H2 firmware supports up to **16 paired Zigbee devices** (`MAX_DEVICES` / `MAX_CHILDREN` in `main/`) in any combination of lights, LED drivers, and remotes:
+
+- **Multiple lights:** run `python3 host/pair_light.py` as many times as needed (it loops to pair multiple lights in one session and lets you assign each light to an existing Zigbee group or leave it independent).
+- **Multiple remotes / separate rooms:** run `python3 host/pair_remote.py` and choose `new` (or pass `--new`) to add another remote without removing existing ones. Each remote can be bound to `all` lights, a specific subset of light IDs (e.g. `0,2` on its own Zigbee group so Room A and Room B stay independent), or `none` (button-only remote for host actions).
+- **Per-remote custom actions:** in `~/.config/tradfri/actions.json`, scope any button to a specific remote ID (`"1:right"`, `"3:right"`) — `tradfrid.py` tracks debounce and hold/release state independently per remote.
+- **Persistent group subscriptions:** on reboot, the coordinator automatically re-subscribes to every distinct Zigbee group across all paired lights so `EVT remote` events keep arriving from all remotes.
+
 ## CLI Usage (`host/tradfri.py`)
 
 `tradfri.py` automatically uses the `tradfrid.py` Unix socket when the service is running, or falls back to direct USB serial (`--port` or `$TRADFRI_PORT` forces direct serial):
