@@ -1,0 +1,45 @@
+{
+  "timezone": "Europe/Berlin",
+  "latitude": 52.5200,
+  "longitude": 13.4050,
+  "catchup_seconds": 180,
+  "actions": {
+    "on": [
+      "tradfri on all"
+    ],
+    "off": [
+      "tradfri off all"
+    ]
+  },
+  "rules": [
+    {
+      "name": "night_off",
+      "type": "fixed",
+      "time": "00:00",
+      "weekdays": "all",
+      "action": "off"
+    },
+    {
+      "name": "morning_on",
+      "type": "fixed",
+      "time": "06:00",
+      "weekdays": ["mon", "tue", "wed", "thu", "fri"],
+      "skip_if_after_sunrise_off": true,
+      "action": "on"
+    },
+    {
+      "name": "sunrise_off",
+      "type": "sunrise",
+      "offset_min": 40,
+      "weekdays": "all",
+      "action": "off"
+    },
+    {
+      "name": "sunset_on",
+      "type": "sunset",
+      "offset_min": -40,
+      "weekdays": "all",
+      "action": "on"
+    }
+  ]
+}

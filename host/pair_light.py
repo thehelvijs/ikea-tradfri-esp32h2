@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Interactive pairing & verification wizard for IKEA TRÅDFRI lights and drivers.
+
+Pairs bulbs or TRÅDFRI 10 W / 30 W LED drivers without touching already-paired remotes.
+If existing lights already belong to a Zigbee group (or --group is provided), offers to
+add newly paired lights to that same group so existing remotes control them immediately.
+
+Usage:
+  python3 host/pair_light.py [--port /dev/ttyACM0] [--group 0xd952] [--factory-reset] [--verbose]
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pair_common import (  # noqa: E402
+    H2Session,
+    add_lights_to_group,
+    ask_yn,
+    banner,
+    c_cyan,
+    c_green,
+    c_red,
+    c_yellow,
+    probe_light,
+    test_light_toggle,
+    wait_for_join,
+    warn_if_daemon_running,
+)
+
+
+def detect_existing_group(devs):
+    """Return a non-zero hex group string already used by paired lights, if any."""
+    for d in devs:
+        grp = (d.get("group") or "").lower()
+        if d.get("role") == "light" and grp and grp != "0x0000":
+            return grp
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Interactive IKEA TRÅDFRI light/driver pairing wizard.")
+    parser.add_argument("--port", help="serial device (default: auto-detect or $TRADFRI_PORT)")
+    parser.add_argument("--group", help="optional Zigbee group id (decimal or 0x hex) to join after pairing")
+    parser.add_argument("--factory-reset", action="store_true", help="factory-reset the coordinator before pairing")
+    parser.add_argument("--verbose", action="store_true", help="print every raw serial line")
+    args = parser.parse_args()
+
+    print(c_cyan("ikea-tradfri — Light / Driver Pairing Wizard"))
+    warn_if_daemon_running()
+
+    h2 = H2Session(port=args.port, verbose=args.verbose)
+    try:
+        # Step 1: Check coordinator and existing lights
+        banner(1, "Coordinator & Existing Lights")
+        st, reply = h2.get_status()
+        if not st or st.get("formed") != "1":
+            print(f"  {c_red('[FAIL]')} Coordinator not ready: {reply}")
+            return 1
+        print(f"  {c_green('[PASS]')} Port={h2.port} pan={st.get('pan')} ch={st.get('ch')} devices={st.get('devices')}")
+
+        if args.factory_reset:
+            if ask_yn("  Factory-reset coordinator now (erases all paired lights and remotes)?", default=False):
+                st = h2.factory_reset()
+                if not st:
+                    print(f"  {c_red('[FAIL]')} Coordinator did not reform network after factory-reset.")
+                    return 1
+                print(f"  {c_green('[PASS]')} Fresh network formed: pan={st.get('pan')} ch={st.get('ch')}")
+
+        devs, _ = h2.get_devices()
+        existing_lights = [d for d in devs if d.get("role") == "light"]
+        existing_group = args.group or detect_existing_group(devs)
+        if existing_lights:
+            print(f"  Found {len(existing_lights)} paired light(s):")
+            for d in existing_lights:
+                ok, info = probe_light(h2, d["id"], d["short"])
+                tag = c_green("[ONLINE]") if ok else c_yellow("[OFFLINE]")
+                print(f"    {tag} id={d['id']} short={d['short']} group={d['group']} model='{d['model']}' ({info})")
+        else:
+            print("  No lights paired yet.")
+
+        h2.cmd("debug on")
+
+        # Step 2: Pair one or more lights
+        banner(2, "Pair New Light / Driver")
+        newly_paired = []
+        while True:
+            print("  Put your IKEA light/driver into pairing mode now:")
+            print("   - TRADFRI Driver 10W/30W: press and hold the tiny recessed pinhole next to the")
+            print("     24 V LED sockets for ~5-10 s with a paperclip until the lights pulse, then release.")
+            print("   - TRADFRI Bulb: start ON, toggle OFF (~0.5 s) -> ON (~1 s) 6 times, leave ON until it pulses.")
+            dev = wait_for_join(h2, "light", timeout=120.0)
+            if not dev:
+                if ask_yn("  Retry pairing light?", default=True):
+                    continue
+                if not newly_paired:
+                    return 1
+                break
+
+            print(f"\n  Testing coordinator control on light id={dev['id']} ({dev['short']})...")
+            if not test_light_toggle(h2, dev["id"], dev["short"]):
+                print(f"  {c_red('[FAIL]')} Light joined but did not ACK off/on.")
+                if ask_yn("  Retry pairing?", default=True):
+                    continue
+                return 1
+
+            if not ask_yn("  Did the physical light turn OFF and back ON?", default=True):
+                print(f"  {c_yellow('[WARN]')} Double-check wiring/power on the light or driver.")
+
+            newly_paired.append(dev)
+            if not ask_yn("  Pair another light or driver?", default=False):
+                break
+
+        # Step 3: Optional group membership (for coexistence with already-paired remotes)
+        if newly_paired and existing_group:
+            banner(3, f"Add New Light(s) to Existing Group {existing_group}")
+            if ask_yn(f"  Add new light(s) to Zigbee group {existing_group}?", default=True):
+                for dev in newly_paired:
+                    add_lights_to_group(h2, dev["id"], existing_group, expected_shorts=[dev["short"]])
+
+        # Step 4: Summary
+        banner(4, "Summary")
+        h2.cmd("permit 0")
+        h2.cmd("debug off")
+        devs, _ = h2.get_devices()
+        lights = [d for d in devs if d.get("role") == "light"]
+        for d in lights:
+            print(f"  id={d['id']} short={d['short']} group={d['group']} caps={d['caps']} model='{d['model']}'")
+        print(f"\n  {c_green('[DONE]')} Paired {len(newly_paired)} light(s). To pair or bind a remote, run:")
+        print("         python3 host/pair_remote.py")
+        return 0
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        try:
+            h2.cmd("permit 0")
+            h2.cmd("debug off")
+        except Exception:
+            pass
+        return 130
+    finally:
+        h2.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

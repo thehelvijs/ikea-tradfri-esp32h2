@@ -1,0 +1,8 @@
+[Unit]
+Description=IKEA TRADFRI solar & fixed-time light schedule tick
+After=tradfri.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/.local/share/tradfri/schedule.py tick

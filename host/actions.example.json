@@ -1,0 +1,28 @@
+{
+  "debounce_ms": 350,
+  "action_timeout_sec": 30,
+  "_notes": {
+    "buttons": "power, bright_up, bright_down, bright_up_hold, bright_down_hold, bright_up_release, bright_down_release, right, left, right_hold, left_hold, right_release, left_release, or '<remote_id>:<button>', or '*'",
+    "hot_reload": "Edits take effect automatically on the next button press (or run: tradfri reload)",
+    "test": "Run 'tradfri trigger right' to test an action without pressing the remote",
+    "env": "Shell actions receive TRADFRI_BUTTON, TRADFRI_REMOTE_ID, TRADFRI_SHORT, TRADFRI_CLUSTER, TRADFRI_CMD, TRADFRI_PAYLOAD, TRADFRI_HOLD_MS, TRADFRI_RAW, TRADFRI_SOCKET"
+  },
+  "_examples": {
+    "shell_string": "echo \"Pressed $TRADFRI_BUTTON\"",
+    "argv_list": ["/usr/bin/logger", "-t", "tradfri", "button pressed"],
+    "tradfri_cmd": {"tradfri": "level 50% all 5"},
+    "http_webhook": {"http": "http://127.0.0.1:8123/api/webhook/example", "method": "POST", "body": {"button": "right"}},
+    "multi_step": [{"tradfri": "level 100% all 3"}, {"cmd": "echo triggered"}]
+  },
+  "actions": {
+    "right": null,
+    "left": null,
+    "right_hold": null,
+    "left_hold": null,
+    "right_release": null,
+    "left_release": null,
+    "power": null,
+    "bright_up": null,
+    "bright_down": null
+  }
+}

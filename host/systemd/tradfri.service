@@ -1,0 +1,15 @@
+[Unit]
+Description=IKEA TRADFRI ESP32-H2 Zigbee coordinator & button action service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -u %h/.local/share/tradfri/tradfrid.py --config %h/.config/tradfri/actions.json --socket %t/tradfri/tradfri.sock --socket-mode 0600
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
