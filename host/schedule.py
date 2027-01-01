@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 from zoneinfo import ZoneInfo
@@ -18,6 +19,104 @@ DEFAULT_CONFIG = os.path.expanduser("~/.config/tradfri/schedule.json")
 DEFAULT_STATE = os.path.expanduser("~/.local/state/tradfri/schedule-state.json")
 
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def gregorian_easter(year):
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return dt.date(year, month, day + 1)
+
+
+def second_sunday_of_may(year):
+    may_first = dt.date(year, 5, 1)
+    days_to_first_sun = (6 - may_first.weekday()) % 7
+    return may_first + dt.timedelta(days=days_to_first_sun + 7)
+
+
+def substitute_monday(date_obj):
+    if date_obj.weekday() == 5:
+        return date_obj + dt.timedelta(days=2)
+    if date_obj.weekday() == 6:
+        return date_obj + dt.timedelta(days=1)
+    return None
+
+
+def latvia_holidays(year):
+    easter = gregorian_easter(year)
+    holidays = {
+        dt.date(year, 1, 1): "Jaungada diena",
+        easter - dt.timedelta(days=2): "Lielā Piektdiena",
+        easter: "Pirmās Lieldienas",
+        easter + dt.timedelta(days=1): "Otrās Lieldienas",
+        dt.date(year, 5, 1): "Darba svētki",
+        dt.date(year, 5, 4): "Neatkarības atjaunošanas diena",
+        second_sunday_of_may(year): "Mātes diena",
+        easter + dt.timedelta(days=49): "Vasarsvētki",
+        dt.date(year, 6, 23): "Līgo diena",
+        dt.date(year, 6, 24): "Jāņu diena",
+        dt.date(year, 11, 18): "Latvijas Republikas proklamēšanas diena",
+        dt.date(year, 12, 24): "Ziemassvētku vakars",
+        dt.date(year, 12, 25): "Pirmie Ziemassvētki",
+        dt.date(year, 12, 26): "Otrie Ziemassvētki",
+        dt.date(year, 12, 31): "Vecgada diena",
+    }
+    for month, day, label in (
+        (5, 4, "Neatkarības atjaunošanas diena (brīvdiena)"),
+        (11, 18, "Latvijas Republikas proklamēšanas diena (brīvdiena)"),
+    ):
+        sub = substitute_monday(dt.date(year, month, day))
+        if sub is not None and sub not in holidays:
+            holidays[sub] = label
+    return holidays
+
+
+def parse_date_set(items):
+    dates = set()
+    for item in items or []:
+        try:
+            dates.add(dt.date.fromisoformat(str(item).strip()))
+        except ValueError:
+            continue
+    return dates
+
+
+def holiday_name(date_obj, cfg):
+    if date_obj in parse_date_set(cfg.get("extra_workdays")):
+        return None
+    if date_obj in parse_date_set(cfg.get("extra_holidays")):
+        return "Custom holiday"
+    region = str(cfg.get("holidays") or "").strip().upper()
+    if region == "LV":
+        return latvia_holidays(date_obj.year).get(date_obj)
+    return None
+
+
+def upcoming_holidays(start_date, cfg, count=8):
+    workdays = parse_date_set(cfg.get("extra_workdays"))
+    extras = parse_date_set(cfg.get("extra_holidays"))
+    region = str(cfg.get("holidays") or "").strip().upper()
+    candidates = {}
+    if region == "LV":
+        for year in (start_date.year, start_date.year + 1):
+            candidates.update(latvia_holidays(year))
+    for d in extras:
+        candidates.setdefault(d, "Custom holiday")
+    items = []
+    for d in sorted(candidates):
+        if d < start_date or d in workdays:
+            continue
+        items.append({"date": d.isoformat(), "weekday": DAY_NAMES[d.weekday()].capitalize(), "name": candidates[d]})
+        if len(items) >= count:
+            break
+    return items
 
 
 def solar_times(date_obj, lat, lon, tz):
@@ -94,9 +193,10 @@ def build_day_events(date_obj, cfg):
 
     sunrise_off_dt = None
     for rule in cfg.get("rules", []):
-        if rule.get("type") == "sunrise":
+        if rule.get("enabled", True) and rule.get("type") == "sunrise":
             sunrise_off_dt = sunrise + dt.timedelta(minutes=int(rule.get("offset_min", 0)))
 
+    day_holiday = holiday_name(date_obj, cfg)
     events = []
     for rule in cfg.get("rules", []):
         if not rule.get("enabled", True):
@@ -112,6 +212,9 @@ def build_day_events(date_obj, cfg):
             hh, mm = [int(x) for x in rule["time"].split(":")]
             when = dt.datetime(date_obj.year, date_obj.month, date_obj.day, hh, mm, tzinfo=tz)
             note = f"fixed {rule['time']}"
+            if rule.get("skip_holidays") and day_holiday:
+                events.append({"name": name, "action": action, "when": when, "note": f"{note} (skipped: {day_holiday})", "skipped": True})
+                continue
             if rule.get("skip_if_after_sunrise_off") and sunrise_off_dt and when >= sunrise_off_dt:
                 events.append({"name": name, "action": action, "when": when, "note": f"{note} (skipped: daylight)", "skipped": True})
                 continue
@@ -119,10 +222,16 @@ def build_day_events(date_obj, cfg):
             off = int(rule.get("offset_min", 0))
             when = sunrise + dt.timedelta(minutes=off)
             note = f"sunrise {sunrise.strftime('%H:%M')} {off:+d}m"
+            if rule.get("skip_holidays") and day_holiday:
+                events.append({"name": name, "action": action, "when": when, "note": f"{note} (skipped: {day_holiday})", "skipped": True})
+                continue
         elif rtype == "sunset":
             off = int(rule.get("offset_min", 0))
             when = sunset + dt.timedelta(minutes=off)
             note = f"sunset {sunset.strftime('%H:%M')} {off:+d}m"
+            if rule.get("skip_holidays") and day_holiday:
+                events.append({"name": name, "action": action, "when": when, "note": f"{note} (skipped: {day_holiday})", "skipped": True})
+                continue
         else:
             continue
 
@@ -141,9 +250,12 @@ def load_json(path, default):
 
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else None
     tmp = f"{path}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+    if mode is not None:
+        os.chmod(tmp, mode)
     os.replace(tmp, path)
 
 
@@ -211,7 +323,9 @@ def main():
         for delta in (0, 1):
             d = (now + dt.timedelta(days=delta)).date()
             sr, ss, events = build_day_events(d, cfg)
-            print(f"\n{d.isoformat()} ({DAY_NAMES[d.weekday()].capitalize()}) — sunrise {sr.strftime('%H:%M')}, sunset {ss.strftime('%H:%M')}:")
+            hol = holiday_name(d, cfg)
+            hol_suffix = f" [Holiday: {hol}]" if hol else ""
+            print(f"\n{d.isoformat()} ({DAY_NAMES[d.weekday()].capitalize()}){hol_suffix} — sunrise {sr.strftime('%H:%M')}, sunset {ss.strftime('%H:%M')}:")
             for ev in events:
                 key = f"{d.isoformat()}:{ev['name']}"
                 if ev["skipped"]:

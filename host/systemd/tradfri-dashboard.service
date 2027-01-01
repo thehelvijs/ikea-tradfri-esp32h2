@@ -1,0 +1,14 @@
+[Unit]
+Description=IKEA TRADFRI & SmartLife Lights Web Dashboard
+After=network-online.target tradfri.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -u %h/.local/share/tradfri/dashboard.py --host 0.0.0.0 --port 8085
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

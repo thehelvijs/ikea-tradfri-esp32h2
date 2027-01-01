@@ -1,7 +1,10 @@
 {
-  "timezone": "Europe/Berlin",
-  "latitude": 52.5200,
-  "longitude": 13.4050,
+  "timezone": "Europe/Riga",
+  "latitude": 56.9496,
+  "longitude": 24.1052,
+  "holidays": "LV",
+  "extra_holidays": [],
+  "extra_workdays": [],
   "catchup_seconds": 180,
   "actions": {
     "on": [
@@ -24,6 +27,7 @@
       "type": "fixed",
       "time": "06:00",
       "weekdays": ["mon", "tue", "wed", "thu", "fri"],
+      "skip_holidays": true,
       "skip_if_after_sunrise_off": true,
       "action": "on"
     },
